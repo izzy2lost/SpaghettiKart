@@ -3,9 +3,12 @@ package com.izzy.kart
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.hardware.input.InputManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -30,6 +33,19 @@ class MainActivity : SDLActivity() {
 
     private lateinit var preferences: SharedPreferences
     private lateinit var modsButton: Button
+    private lateinit var overlayRoot: View
+    private lateinit var inputManager: InputManager
+
+    /** A physical gamepad is connected, so the overlay hides itself. */
+    private var gamepadConnected = false
+    /** The screen was touched since the last gamepad input, so the overlay shows anyway. */
+    private var touchInUse = false
+
+    private val gamepadListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = refreshGamepadState()
+        override fun onInputDeviceRemoved(deviceId: Int) = refreshGamepadState()
+        override fun onInputDeviceChanged(deviceId: Int) = refreshGamepadState()
+    }
 
     private var controlsEnabled = true
     private var menuOpen = false
@@ -58,8 +74,23 @@ class MainActivity : SDLActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         preferences = getSharedPreferences(PREFS, MODE_PRIVATE)
         super.onCreate(savedInstanceState)
+
+        // SDL's HIDAPI layer takes USB pads (such as a Logitech F310 in X mode)
+        // away from Android's own driver. On a Shield TV that popped a USB
+        // permission dialog and made the pads drop and reconnect mid-game,
+        // which froze every controller's buttons for seconds at a time. TV
+        // boxes are where USB pads are the norm, so leave pads to Android
+        // there. Phones keep HIDAPI, which gives PlayStation and Switch pads
+        // their motion sensors and proper rumble. This has to happen before
+        // the SDL thread starts, which is after onCreate.
+        if (!mBrokenLibraries && packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
+            nativeSetenv("SDL_JOYSTICK_HIDAPI", "0")
+        }
         setupControllerOverlay()
         attachController()
+        inputManager = getSystemService(INPUT_SERVICE) as InputManager
+        inputManager.registerInputDeviceListener(gamepadListener, handler)
+        refreshGamepadState()
     }
 
     override fun onResume() {
@@ -78,8 +109,69 @@ class MainActivity : SDLActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(menuWatcher)
+        inputManager.unregisterInputDeviceListener(gamepadListener)
         detachController()
         super.onDestroy()
+    }
+
+    /**
+     * The on-screen controls get in the way when playing with a gamepad, and a
+     * TV has no touchscreen to tap the hide button with. So the overlay hides
+     * while a gamepad is connected. Touching the screen brings it back, and
+     * the next gamepad input hides it again.
+     */
+    private fun refreshGamepadState() {
+        gamepadConnected = InputDevice.getDeviceIds().any { id ->
+            InputDevice.getDevice(id)?.let(::isGamepad) == true
+        }
+        if (!gamepadConnected) touchInUse = false
+        updateOverlayVisibility()
+    }
+
+    /** Remotes and similar button-only devices also report as gamepads, but only real pads have a stick. */
+    private fun isGamepad(device: InputDevice): Boolean {
+        if (device.isVirtual) return false
+        if (device.sources and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK) return false
+        val name = device.name.lowercase()
+        if ("virtual" in name || "remote" in name) return false
+        return device.getMotionRange(MotionEvent.AXIS_X) != null &&
+            device.getMotionRange(MotionEvent.AXIS_Y) != null
+    }
+
+    private fun updateOverlayVisibility() {
+        val show = !gamepadConnected || touchInUse
+        val visibility = if (show) View.VISIBLE else View.GONE
+        if (overlayRoot.visibility == visibility) return
+        overlayRoot.visibility = visibility
+        if (!show) releaseAllInputs()
+    }
+
+    private fun isFromGamepad(source: Int): Boolean =
+        source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
+            source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (gamepadConnected && !touchInUse && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            touchInUse = true
+            updateOverlayVisibility()
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (touchInUse && isFromGamepad(event.source)) {
+            touchInUse = false
+            updateOverlayVisibility()
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (touchInUse && isFromGamepad(event.source)) {
+            touchInUse = false
+            updateOverlayVisibility()
+        }
+        return super.dispatchGenericMotionEvent(event)
     }
 
     /**
@@ -138,6 +230,7 @@ class MainActivity : SDLActivity() {
             )
         }
         findViewById<ViewGroup>(android.R.id.content).addView(overlay)
+        overlayRoot = overlay
 
         val buttonGroup = overlay.findViewById<ViewGroup>(R.id.button_group)
 

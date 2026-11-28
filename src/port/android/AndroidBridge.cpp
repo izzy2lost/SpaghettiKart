@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 
+#include "AndroidControllerPorts.h"
 #include "Companion.h"
 #include "ship/Context.h"
 #include "ship/window/Window.h"
@@ -54,6 +55,10 @@ SDL_Joystick* gVirtualJoystick = nullptr;
 int gVirtualJoystickId = -1;
 
 } // namespace
+
+int32_t AndroidBridge_GetTouchControllerInstanceId() {
+    return gVirtualJoystick != nullptr ? SDL_JoystickInstanceID(gVirtualJoystick) : -1;
+}
 
 extern "C" {
 

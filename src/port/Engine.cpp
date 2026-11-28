@@ -37,6 +37,9 @@
 #include <fast/interpreter.h>
 // #include <Fast3D/gfx_rendering_api.h>
 #include <SDL2/SDL.h>
+#ifdef __ANDROID__
+#include "android/AndroidControllerPorts.h"
+#endif
 
 #include <utility>
 
@@ -384,6 +387,9 @@ void GameEngine::Destroy() {
 bool ShouldClearTextureCacheAtEndOfFrame = false;
 
 void GameEngine::StartFrame() const {
+#ifdef __ANDROID__
+    AndroidControllerPorts::Update();
+#endif
     using Ship::KbScancode;
     const int32_t dwScancode = this->context->GetWindow()->GetLastScancode();
     this->context->GetWindow()->SetLastScancode(-1);

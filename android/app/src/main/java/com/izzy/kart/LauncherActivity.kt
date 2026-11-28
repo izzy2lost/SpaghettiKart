@@ -1,9 +1,16 @@
 package com.izzy.kart
 
+import android.app.Activity
+import android.app.UiModeManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -37,6 +44,50 @@ class LauncherActivity : ComponentActivity() {
             if (uri != null) importRom(uri)
         }
 
+    /** Any app that can hand over a file, e.g. a file manager on Android TV. */
+    private val getRom =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val uri = result.data?.data
+            if (result.resultCode == Activity.RESULT_OK && uri != null) importRom(uri)
+        }
+
+    private val isTelevision: Boolean
+        get() = (getSystemService(UI_MODE_SERVICE) as UiModeManager).currentModeType ==
+            Configuration.UI_MODE_TYPE_TELEVISION
+
+    /**
+     * Android TV's system file picker is cut down and can be impossible to use
+     * with a gamepad, so on a TV let the user pick any installed file manager
+     * instead. Falls back the other way if one of the two is missing.
+     */
+    private fun chooseRom() {
+        val getContent = Intent(Intent.ACTION_GET_CONTENT)
+            .setType("*/*")
+            .addCategory(Intent.CATEGORY_OPENABLE)
+        try {
+            if (isTelevision) {
+                getRom.launch(Intent.createChooser(getContent, getString(R.string.launcher_choose_rom)))
+            } else {
+                pickRom.launch(arrayOf("*/*"))
+            }
+        } catch (error: ActivityNotFoundException) {
+            try {
+                if (isTelevision) pickRom.launch(arrayOf("*/*")) else getRom.launch(getContent)
+            } catch (again: ActivityNotFoundException) {
+                setBusy(false, getString(R.string.launcher_no_picker) + "\n\n" + romInstructions)
+            }
+        }
+    }
+
+    /**
+     * A ROM copied straight into the app's folder (with adb or a file manager)
+     * is picked up without going through a picker at all.
+     */
+    private fun findDroppedRom(): File? =
+        GameAssets.gameDir(this).listFiles()?.firstOrNull { file ->
+            file.isFile && file.name != GameAssets.ROM_NAME && file.extension.equals("z64", ignoreCase = true)
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
@@ -66,7 +117,8 @@ class LauncherActivity : ComponentActivity() {
                     }
                     GameAssets.isExtracted(this) -> startGame()
                     GameAssets.romFile(this).isFile -> extractRom()
-                    else -> setBusy(false, romInstructions)
+                    else -> findDroppedRom()?.let { importRom(Uri.fromFile(it)) }
+                        ?: setBusy(false, romInstructions)
                 }
             }
         }
@@ -88,7 +140,7 @@ class LauncherActivity : ComponentActivity() {
         }
         chooseButton = Button(this).apply {
             text = getString(R.string.launcher_choose_rom)
-            setOnClickListener { pickRom.launch(arrayOf("*/*")) }
+            setOnClickListener { chooseRom() }
         }
         progress = ProgressBar(this).apply { visibility = View.GONE }
 
@@ -174,6 +226,8 @@ class LauncherActivity : ComponentActivity() {
     private fun setBusy(busy: Boolean, message: String) {
         status.text = message
         chooseButton.isEnabled = !busy
+        // Without touch, focus has to start on the button or a gamepad can't press it.
+        if (!busy) chooseButton.requestFocus()
         progress.visibility = if (busy) View.VISIBLE else View.GONE
         if (busy) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -182,9 +236,16 @@ class LauncherActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The launcher runs in its own process (":setup" in the manifest), and that
+     * process ends here. ROM extraction leaves around a gigabyte of freed but
+     * unreturned memory in the process that ran it. When the game ran in that
+     * same process, a 3 GB Shield was pushed into swap and stuttered.
+     */
     private fun startGame() {
         startActivity(Intent(this, MainActivity::class.java))
         finish()
+        Handler(Looper.getMainLooper()).postDelayed({ Process.killProcess(Process.myPid()) }, PROCESS_EXIT_DELAY_MS)
     }
 
     /** Spelled out from the real path so debug builds don't point at the release one. */
@@ -192,9 +253,14 @@ class LauncherActivity : ComponentActivity() {
         get() = "Select your own Mario Kart 64 (USA) .z64 ROM. It is verified, kept in this app's " +
             "private storage and converted into the game's asset archive on this device — no " +
             "game data ships with the app.\n\n" +
+            "If the file picker doesn't work, copy the .z64 file into " +
+            "${GameAssets.gameDir(this)} and restart the app.\n\n" +
             "Mods go in ${GameAssets.modsDir(this)}."
 
     private companion object {
         const val COPY_BUFFER_BYTES = 1 shl 17
+
+        /** Long enough for the activity switch to finish before this process goes. */
+        const val PROCESS_EXIT_DELAY_MS = 1000L
     }
 }

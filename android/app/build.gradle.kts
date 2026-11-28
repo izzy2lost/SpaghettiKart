@@ -33,6 +33,12 @@ val stageTorchAssets = tasks.register<Sync>("stageTorchAssets") {
 // over the source sets, and that failed on the missing dependency.
 val stagedTorchAssets: Provider<File> = stageTorchAssets.map { it.destinationDir }
 
+// The mapped provider above does not carry the task dependency through
+// assets.srcDir on AGP 8.13: a clean build packaged no config.yml or yamls/,
+// and on-device extraction then failed. preBuild runs first in every variant,
+// before both the asset merge and lint.
+tasks.named("preBuild") { dependsOn(stageTorchAssets) }
+
 android {
     namespace = "com.izzy.kart"
     compileSdk = 36
